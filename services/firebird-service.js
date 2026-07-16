@@ -5,6 +5,7 @@ const { createNativeClient } = require("node-firebird-driver-native");
 
 const app = express();
 const port = Number(process.env.FIREBIRD_SERVICE_PORT || 4010);
+app.use(express.json({ limit: "20mb" }));
 
 const firebirdLibraryPath = os.platform() === "win32"
   ? process.env.FIREBIRD_LIB || "vendor/firebird/fbclient.dll"
@@ -149,6 +150,20 @@ async function executeRows(sql, params = [], dbConfig) {
   }, dbConfig);
 }
 
+async function executeNonQuery(sql, params = [], dbConfig) {
+  return withAttachment(async (attachment) => {
+    const transaction = await attachment.startTransaction();
+    try {
+      await attachment.execute(transaction, sql, params);
+      await transaction.commit();
+      return true;
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  }, dbConfig);
+}
+
 async function detectClientDocumentField(dbConfig) {
   const candidates = ["CNPJ_CPF", "CPF", "CNPJ"];
   for (const fieldName of candidates) {
@@ -178,6 +193,31 @@ async function getRelationFields(relationName, dbConfig) {
 
 function pickExistingField(fields, candidates) {
   return candidates.find((field) => fields.includes(field)) || null;
+}
+
+function normalizeLookupValue(value) {
+  if (value === null || value === undefined) return "";
+  return String(value).trim();
+}
+
+function parseNullableNumber(value) {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+
+  const withoutPercent = raw.replace("%", "").trim();
+  const normalized = withoutPercent.match(/^-?\d{1,3}(\.\d{3})*,\d+$/)
+    ? withoutPercent.replace(/\./g, "").replace(",", ".")
+    : withoutPercent.replace(",", ".");
+
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function normalizeTaxCode(value) {
+  return normalizeLookupValue(value)
+    .toUpperCase()
+    .replace(/[^0-9A-Z]/g, "");
 }
 
 async function detectFirstExistingRelation(candidates, dbConfig) {
@@ -2101,6 +2141,149 @@ app.get("/produtos-ibs-cbs", async (req, res) => {
     });
   } catch (error) {
     console.error(error);
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+app.post("/produtos-ibs-cbs/atualizar", async (req, res) => {
+  try {
+    const dbConfig = buildDbConfig(req.query);
+    const planilhaRows = Array.isArray(req.body?.rows) ? req.body.rows : null;
+    if (!planilhaRows || planilhaRows.length === 0) {
+      return res.status(400).json({ error: "Nenhum dado da planilha foi informado." });
+    }
+
+    const produtoFields = await getRelationFields("PRODUTO", dbConfig);
+    const fieldSet = new Set(produtoFields);
+    const updatableFields = [
+      "IBSCBS_CST",
+      "IBSCBS_CCLASSTRIB",
+      "IBS_PIBSUF",
+      "IBS_PREDALIQ",
+      "CBS_PCBS",
+      "IBS_PALIQEFET",
+      "CBS_PALIQEFET",
+      "CBS_PREDALIQ",
+    ].filter((field) => fieldSet.has(field));
+
+    if (updatableFields.length === 0) {
+      return res.status(400).json({ error: "Tabela PRODUTO sem campos IBS/CBS compatíveis para atualização." });
+    }
+
+    const ncmField = pickExistingField(produtoFields, ["NCM"]);
+    const cestField = pickExistingField(produtoFields, ["CEST"]);
+    if (!ncmField || !cestField) {
+      return res.status(400).json({ error: "Campos NCM/CEST não encontrados na tabela PRODUTO." });
+    }
+
+    const ncmMap = new Map();
+    const skippedRows = [];
+
+    for (let index = 0; index < planilhaRows.length; index += 1) {
+      const input = planilhaRows[index] || {};
+      const ncm = normalizeTaxCode(input.NCM);
+      const cest = normalizeTaxCode(input.CEST);
+      const payload = {};
+
+      for (const field of updatableFields) {
+        const rawValue = input[field];
+        if (rawValue === undefined || rawValue === null || String(rawValue).trim() === "") {
+          continue;
+        }
+
+        if (field === "IBS_PREDALIQ" || field === "IBS_PALIQEFET" || field === "CBS_PALIQEFET" || field === "CBS_PREDALIQ") {
+          payload[field] = parseNullableNumber(rawValue);
+        } else {
+          payload[field] = normalizeLookupValue(rawValue);
+        }
+      }
+
+      if (Object.keys(payload).length === 0) {
+        skippedRows.push({ index: index + 2, reason: "linha sem campos IBS/CBS válidos" });
+        continue;
+      }
+
+      if (!ncm || !cest) {
+        skippedRows.push({ index: index + 2, reason: "NCM/CEST ausentes ou inválidos" });
+        continue;
+      }
+
+      const key = `${ncm}|${cest}`;
+      ncmMap.set(key, { ncm, cest, payload, sourceRow: index + 2 });
+    }
+
+    if (ncmMap.size === 0) {
+      return res.status(400).json({
+        error: "Planilha sem combinações válidas de NCM e CEST.",
+        skippedRows,
+      });
+    }
+
+    const produtos = await executeRows(
+      `SELECT CODIGO, ${ncmField} AS NCM, ${cestField} AS CEST
+       FROM PRODUTO`,
+      [],
+      dbConfig
+    );
+
+    let matched = 0;
+    let updated = 0;
+    const existingKeys = new Set(
+      produtos.map((produto) => `${normalizeTaxCode(produto.NCM)}|${normalizeTaxCode(produto.CEST)}`)
+    );
+    const notMatched = [];
+
+    for (const produto of produtos) {
+      const ncm = normalizeTaxCode(produto.NCM);
+      const cest = normalizeTaxCode(produto.CEST);
+      const key = `${ncm}|${cest}`;
+      const found = ncmMap.get(key);
+      if (!found) {
+        continue;
+      }
+
+      matched += 1;
+      const entries = Object.entries(found.payload);
+      if (!entries.length) continue;
+
+      const setters = entries.map(([field]) => `${field} = ?`);
+      const values = entries.map(([, value]) => value);
+      values.push(produto.CODIGO);
+
+      await executeNonQuery(
+        `UPDATE PRODUTO SET ${setters.join(", ")} WHERE CODIGO = ?`,
+        values,
+        dbConfig
+      );
+      updated += 1;
+    }
+
+    for (const [, value] of ncmMap) {
+      if (!existingKeys.has(`${value.ncm}|${value.cest}`)) {
+        notMatched.push({
+          ncm: value.ncm,
+          cest: value.cest,
+          sourceRow: value.sourceRow,
+        });
+      }
+    }
+
+    return res.json({
+      success: true,
+      summary: {
+        receivedRows: planilhaRows.length,
+        validRows: ncmMap.size,
+        skippedRowsCount: skippedRows.length,
+        matchedProducts: matched,
+        updatedProducts: updated,
+        notMatchedCount: notMatched.length,
+      },
+      skippedRows,
+      notMatched,
+      updatableFields,
+    });
+  } catch (error) {
+    console.error("Erro produtos-ibs-cbs/atualizar:", error);
     return res.status(500).json({ error: error.message });
   }
 });

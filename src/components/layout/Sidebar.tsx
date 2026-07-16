@@ -66,6 +66,7 @@ const menuItems = [
     submenu: [
       { label: 'Empresas', href: '/admin/empresas' },
       { label: 'Usuários', href: '/admin/usuarios' },
+      { label: 'Atualizar IBS/CBS', href: '/admin/atualizar-ibs-cbs' },
       { label: 'Backup', href: '/admin/backup' },
     ],
   },
