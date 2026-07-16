@@ -149,6 +149,22 @@ sudo -u root pm2 restart firebird-service && sudo -u root pm2 save
 - Causa: diferenças de schema por cliente.
 - Ação: usar detecção dinâmica de tabela/campo no `firebird-service.js`.
 
+### 8.4 Incidente: “Credenciais inválidas” após melhoria no relatório IBS/CBS
+- **Causa raiz:** alteração fora de escopo em arquivos globais de autenticação (`src/app/api/auth/login/route.ts`, `src/lib/db.ts`, `src/lib/postgres.ts`) durante uma demanda que era apenas de relatório.
+- **Efeito observado:** login administrativo começou a falhar com `Credenciais inválidas`, embora o objetivo da melhoria não envolvesse autenticação.
+- **Confusão adicional:** tentativa de troca de senha em banco sem validar imediatamente por API (`curl`), gerando diagnóstico tardio.
+- **Correção aplicada:** rollback dos arquivos de login para a versão estável e validação direta da API de autenticação no servidor.
+- **Estado estável confirmado:** usuário `admin` autenticando com a senha vigente do ambiente.
+
+**Prevenção obrigatória em próximas melhorias**
+- Em demandas de relatório, **não alterar login/session/db de autenticação**.
+- Aplicar deploy cirúrgico somente nos arquivos do recurso solicitado.
+- Antes de reiniciar serviços, executar smoke test mínimo:
+  - `curl -s -X POST http://127.0.0.1:3010/api/auth/login ...`
+  - `curl -I -s http://127.0.0.1:3010/login`
+- Se houver ajuste de senha, validar na mesma janela com teste de login por API.
+- Manter backup por arquivo antes de sobrescrever em produção.
+
 ---
 
 ## 9) Acesso operacional (sem credenciais em texto)
