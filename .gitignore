@@ -72,6 +72,22 @@ Thumbs.db
 *.temp
 .cache/
 
+# Project local scripts/artifacts (do not version)
+temp-*
+check-*
+upload-*
+run-*
+deploy-*
+fix-*
+restart-*
+read-*
+pm2-logs*.bat
+backup-local-*.tar.gz
+backup-*.zip
+*.tar.gz
+*.zip
+console.log(p.pm_id
+
 # Sensitive files (auto-detected)
 node_modules
 

@@ -1,8 +1,24 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #06101f;
+  --foreground: #f8fafc;
+  --surface: rgba(15, 23, 42, 0.72);
+  --surface-strong: rgba(2, 8, 23, 0.82);
+  --surface-soft: rgba(255, 255, 255, 0.06);
+  --border: rgba(148, 163, 184, 0.18);
+  --border-strong: rgba(103, 232, 249, 0.24);
+  --muted: #94a3b8;
+  --accent: #22d3ee;
+  --accent-strong: #8b5cf6;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #fb7185;
+  --shadow-lg: 0 24px 80px rgba(2, 8, 23, 0.45);
+  --shadow-md: 0 18px 48px rgba(2, 8, 23, 0.28);
+  --radius-xl: 2rem;
+  --radius-lg: 1.5rem;
+  --radius-md: 1rem;
 }
 
 @theme inline {
@@ -23,6 +39,16 @@ html {
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
   margin: 0;
+}
+
+body::selection {
+  background: rgba(34, 211, 238, 0.28);
+}
+
+button,
+input,
+select {
+  font: inherit;
 }
